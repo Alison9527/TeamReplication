@@ -38,6 +38,8 @@ public:
 	UTeamReplicationGraphNode_AlwaysRelevant_ForTeam* TeamConnectionNode;
 
 	int32 Team = -1;
+	
+	TWeakObjectPtr<APawn> Pawn;
 };
 
 struct FTeamConnectionListMap : TMap<int32, TArray<UTeamReplicationConnectionManager*>>
@@ -46,6 +48,8 @@ struct FTeamConnectionListMap : TMap<int32, TArray<UTeamReplicationConnectionMan
 	
 	void AddConnectionToTeam(int32 Team, UTeamReplicationConnectionManager* ConnManager);
 	void RemoveConnectionFromTeam(int32 Team, UTeamReplicationConnectionManager* ConnManager);
+	
+	TArray<UTeamReplicationConnectionManager*> GetVisibleConnectionArrayForNonTeam(const APawn* ViewerPawn, int32 ViewerTeam) const;
 };
 
 UCLASS(Blueprintable)

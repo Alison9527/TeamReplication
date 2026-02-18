@@ -1,7 +1,11 @@
 #include "TeamReplicationGraph.h"
-
 #include "GameFramework/GameStateBase.h"
 #include "GameFramework/PlayerState.h"
+#include "Engine/World.h"
+#include "CollisionQueryParams.h"
+
+// 定义一个宏，将 "ECC_GameTraceChannel1" 与我们的通道名 "VisibilityCheck" 关联起来
+#define COLLISION_VISIBILITY_CHECK ECC_GameTraceChannel1
 
 UTeamReplicationGraphNode_AlwaysRelevant_WithPending::UTeamReplicationGraphNode_AlwaysRelevant_WithPending()
 {
@@ -37,7 +41,14 @@ void UTeamReplicationGraphNode_AlwaysRelevant_ForTeam::GatherActorListsForConnec
 	 		{
 	 			TeamMember->TeamConnectionNode->GatherActorListsForConnectionDefault(Params);
 	 		}
+	 		
+	 		TArray<UTeamReplicationConnectionManager*> VisibleNonTeamConnections = ReplicationGraph->TeamConnectionListMap.GetVisibleConnectionArrayForNonTeam(ConnectionManager->Pawn.Get(), ConnectionManager->Team);
+	 		for (const UTeamReplicationConnectionManager* NonTeamMember : VisibleNonTeamConnections)
+	 		{
+	 			NonTeamMember->TeamConnectionNode->GatherActorListsForConnectionDefault(Params);
+	 		}
 	 	}
+	 	
 	 	else
 	 	{
 	 		UE_LOG(LogTemp, Warning, TEXT("RepG AlwaysRelevant_ForTeam GetActors CurrentTeam:%d NotSameTeamCount"),
@@ -80,6 +91,80 @@ void FTeamConnectionListMap::RemoveConnectionFromTeam(int32 Team, UTeamReplicati
 			Remove(Team);
 		}
 	}
+}
+
+// 函数定义：返回一个 TArray, 其中包含对观察者可见的非本队玩家连接管理器指针
+TArray<UTeamReplicationConnectionManager*> FTeamConnectionListMap::GetVisibleConnectionArrayForNonTeam(const APawn* ViewerPawn, int32 ViewerTeam) const
+{
+	// 1. 创建一个空数组，用于存放最终可见的连接管理器对象
+    TArray<UTeamReplicationConnectionManager*> VisibleConnections;
+
+
+	// 2. 检查观察者 Pawn 是否有效 （未销毁且非空）
+    if (!IsValid(ViewerPawn))
+    {
+    	// 无效则直接返回空数组
+        return VisibleConnections;
+    }
+
+	// 3. 检查观察者 Pawn 获取其所属的世界 （World），用于后续射线检测
+    const UWorld* World = ViewerPawn->GetWorld();
+    if (!World)
+    {
+    	// 获取不到世界也返回空
+        return VisibleConnections;
+    }
+
+    // 4. 获取当前映射中所有的团队 ID （键值），存入 TeamIDs 数组
+    TArray<int32> TeamIDs;
+    GetKeys(TeamIDs);
+
+    // 设置碰撞忽略参数：忽略观察者自身及其队友的 Pawn
+    FCollisionQueryParams TraceParams(SCENE_QUERY_STAT(VisibilityTrace), false, ViewerPawn);
+    if (const TArray<UTeamReplicationConnectionManager*>* TeamMembers = Find(ViewerTeam))
+    {
+        for (const UTeamReplicationConnectionManager* Member : *TeamMembers)
+        {
+            if (Member->Pawn.IsValid())
+            {
+                TraceParams.AddIgnoredActor(Member->Pawn.Get());
+            }
+        }
+    }
+
+    // 射线起点：观察者 Pawn 的位置加上一个高度偏移（可根据需要调整）
+    const FVector TraceOffset(0.f, 0.f, 180.f);
+    const FVector TraceStart = ViewerPawn->GetActorLocation() + TraceOffset;
+
+    // 遍历所有非观察者团队的连接
+    for (int32 TeamID : TeamIDs)
+    {
+        if (TeamID == ViewerTeam) continue;
+
+        if (const TArray<UTeamReplicationConnectionManager*>* OtherTeamMembers = Find(TeamID))
+        {
+            for (UTeamReplicationConnectionManager* OtherMember : *OtherTeamMembers)
+            {
+                if (!OtherMember->Pawn.IsValid())
+                {
+                    continue;
+                }
+
+                APawn* OtherPawn = OtherMember->Pawn.Get();
+                const FVector TraceEnd = OtherPawn->GetActorLocation() + TraceOffset;
+
+                FHitResult Hit;
+                // 使用自定义碰撞通道（请确保已在项目设置中定义该通道）
+            	// ... 使用自定义通道
+            	if (!World->LineTraceSingleByChannel(Hit, TraceStart, TraceEnd, COLLISION_VISIBILITY_CHECK, TraceParams))
+            	{
+            		// 未命中任何障碍物 → 可见
+            		VisibleConnections.Add(OtherMember);
+            	}
+            }
+        }
+    }
+    return VisibleConnections;
 }
 
 UTeamReplicationGraph::UTeamReplicationGraph()
@@ -200,6 +285,11 @@ void UTeamReplicationGraph::RouteAddNetworkActorToNodes(const FNewReplicatedActo
 		{
 			UE_LOG(LogTemp, Warning, TEXT("RepG RouteAddNetworkActorToNodes Class:%s, AddToTeam"), *ActorClass->GetName());
 			ConnectionManager->TeamConnectionNode->NotifyAddNetworkActor(ActorInfo);
+			
+			if (APawn* Pawn = Cast<APawn>(ActorInfo.GetActor()))
+			{
+				ConnectionManager->Pawn = Pawn;
+			}
 		}
 	}
 	else if(ActorInfo.Actor->GetNetOwner())
